@@ -292,6 +292,23 @@ and grades out"). On our own VM, RAM and disk are no longer the limit.
 - [ ] Alternative that needs no model: printed per-student QR sheets
       (`docs/quiz-grader/OPEN_QUESTIONS.md` #9).
 
+### Whole page from review (when a crop misses the answer)
+
+When reviewing paper quiz answers, only the crop is shown; if the box missed the answer (written
+outside it, or the page lined up slightly off), there is no quick way to see the rest. The
+whole page already exists: the page detail view (`frontend/src/pages/professor/
+QuizScanPages.tsx`) shows it "lined up, with boxes" or "as uploaded", served by the
+ownership-checked routes in `quizScans.routes.ts`.
+
+- [ ] From any crop in review (by item and per paper), open the whole page in a popout,
+      zoomed to that box and with it highlighted; toggle to the original scan.
+- [ ] Score from the popout with the existing buttons, so a missed answer is fixed in place
+      (logged like any other decision).
+- [ ] If the same box misses on many papers, say so: that points at the layout's box needing
+      a nudge in the layout editor, not at the students.
+- [ ] Keep scans private: only through the existing ownership-checked routes, never a
+      public URL.
+
 ### Announcements
 
 - [ ] Instructor writes a message; it goes to a class or a section by email (and could also
