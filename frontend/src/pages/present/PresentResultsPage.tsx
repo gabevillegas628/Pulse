@@ -102,7 +102,18 @@ const LIVE_POLL = 6000
 const DEGRADED_POLL = 2500
 // How long to wait before re-opening a socket the server closed on us. See the disconnect
 // handler: socket.io will not do it, and nothing else brings live updates back.
+//
+// It doubles on each close up to the cap, and resets once a connection stays up. The server
+// closes a socket as soon as it connects with a bad token, so a flat delay turned every
+// signed-out object in a deck into a reconnect loop: on 18 Dec a dozen of them sent ~40
+// requests a second for the whole lecture.
 const SOCKET_REARM = 3000
+const SOCKET_REARM_MAX = 60_000
+// A connection that lasts this long was accepted, so the next close starts the backoff over.
+const SOCKET_STABLE = 10_000
+// Where the add-in keeps its token. Other objects in the same deck share this storage, so a
+// sign-in or sign-out in any of them shows up here as a `storage` event.
+const TOKEN_KEYS = ['professor_token', 'pulse_addin_professor_token']
 // A question stops being the one the room is looking at long before the session closes:
 // the professor moves on, and the object would otherwise hold a result from twenty minutes
 // ago on the wall as though answers were still coming in. Seven minutes is longer than any
@@ -135,6 +146,11 @@ export default function PresentResultsPage() {
   // Which opening is on screen, so a socket push belonging to another one can be told apart.
   const runIdRef = useRef<string | null>(null)
   const fetchRef = useRef<() => void>(() => {})
+  // Set once the server has refused our token, or there is none. While it holds, neither the
+  // poll nor the socket asks again: nothing will change until someone signs in, and asking
+  // anyway is what flooded the server. A sign-in here reloads the page; a sign-in or
+  // sign-out in another object of the deck arrives as a `storage` event (see below).
+  const authBlockedRef = useRef(false)
   // The socket handler is bound once, so it reads the session through this.
   const sessionRef = useRef<LiveSession | null>(null)
   sessionRef.current = session
@@ -190,6 +206,12 @@ export default function PresentResultsPage() {
 
     async function fetchNow() {
       if (inFlight || cancelled) return
+      // No token, no point asking: the answer is a 401 every time.
+      if (!getProfessorToken()) {
+        authBlockedRef.current = true
+        flushSync(() => setPhase('unauthorised'))
+        return
+      }
       inFlight = true
       try {
         const res = await api.get('/addin/live')
@@ -228,6 +250,7 @@ export default function PresentResultsPage() {
         const status = (err as { response?: { status?: number } })?.response?.status
         flushSync(() => {
           if (status === 401) {
+            authBlockedRef.current = true
             setPhase('unauthorised')
           } else {
             // Keep any results already on screen; only report the trouble.
@@ -242,7 +265,7 @@ export default function PresentResultsPage() {
     }
 
     const id = window.setInterval(() => {
-      if (cancelled) return
+      if (cancelled || authBlockedRef.current) return
       const due = !sessionIdRef.current
         ? NO_SESSION_POLL
         : connectedRef.current ? LIVE_POLL : DEGRADED_POLL
@@ -268,18 +291,34 @@ export default function PresentResultsPage() {
     // attempt, so a reconnect after a renewed token or a fresh sign-in carries the new one.
     // Passing the object froze whatever was in storage at mount, which is what left live
     // updates dead after signing back in — the poll recovered and the socket never did.
-    const socket = io({ path: '/socket.io', auth: (cb) => cb({ token: getProfessorToken() }) })
+    //
+    // autoConnect off: an object with no token at all would only be connected to be thrown
+    // off again. It connects here if it has one, or from the storage listener once it does.
+    const socket = io({
+      path: '/socket.io',
+      autoConnect: false,
+      auth: (cb) => cb({ token: getProfessorToken() }),
+    })
     socketRef.current = socket
+    if (getProfessorToken()) socket.connect()
+
+    let rearmDelay = SOCKET_REARM
+    let stableTimer: number | undefined
 
     socket.on('connect', () => {
       connectedRef.current = true
       flushSync(() => { setConnected(true); setMessage('') })
       // Re-join after a reconnect; room membership does not survive the drop.
       if (joinedRef.current) socket.emit('join_session', joinedRef.current)
-      fetchRef.current()
+      // Not while signed out: a bad token gets this far before the server drops it, and the
+      // fetch would only collect another 401.
+      if (!authBlockedRef.current) fetchRef.current()
+      window.clearTimeout(stableTimer)
+      stableTimer = window.setTimeout(() => { rearmDelay = SOCKET_REARM }, SOCKET_STABLE)
     })
     socket.on('disconnect', (reason) => {
       connectedRef.current = false
+      window.clearTimeout(stableTimer)
       flushSync(() => { setConnected(false); setMessage('Reconnecting…') })
       // The server rejects a bad token by calling disconnect() on the socket, and socket.io
       // treats that reason as final: ondisconnect() destroys the subscription first, so the
@@ -289,10 +328,17 @@ export default function PresentResultsPage() {
       // Re-arm it here. `auth` is a callback, so each attempt carries whatever token is in
       // storage by then, which means a renewal — or a sign-in on any surface sharing this
       // storage — revives the socket without anyone touching this object.
-      if (reason === 'io server disconnect') {
+      //
+      // Only while there is a token the server has not already refused, and with a growing
+      // delay: with none, every attempt is thrown off the moment it connects, and retrying on
+      // a fixed short timer is the loop that flooded the server. The storage listener
+      // reconnects once a sign-in gives it something new to try.
+      if (reason === 'io server disconnect' && getProfessorToken() && !authBlockedRef.current) {
+        const delay = rearmDelay
+        rearmDelay = Math.min(rearmDelay * 2, SOCKET_REARM_MAX)
         window.setTimeout(() => {
-          if (socketRef.current === socket) socket.connect()
-        }, SOCKET_REARM)
+          if (socketRef.current === socket && !socket.connected && !authBlockedRef.current) socket.connect()
+        }, delay)
       }
     })
     socket.on('connect_error', (err) => {
@@ -401,7 +447,30 @@ export default function PresentResultsPage() {
       })
     })
 
-    return () => { socket.disconnect(); socketRef.current = null }
+    return () => { window.clearTimeout(stableTimer); socket.disconnect(); socketRef.current = null }
+  }, [])
+
+  // ── Signing in or out elsewhere in the deck ─────────────────────────────────
+  // Every Pulse object in a deck is its own page on the same origin, so they share storage,
+  // and a change made in one fires `storage` in the rest. This is what wakes an object that
+  // stopped asking because it was signed out — and what puts the others to sleep when one of
+  // them finds the token expired and clears it.
+  useEffect(() => {
+    function onStorage(e: StorageEvent) {
+      if (e.key !== null && !TOKEN_KEYS.includes(e.key)) return
+      const socket = socketRef.current
+      if (getProfessorToken()) {
+        authBlockedRef.current = false
+        fetchRef.current()
+        if (socket && !socket.connected) socket.connect()
+      } else {
+        authBlockedRef.current = true
+        flushSync(() => setPhase('unauthorised'))
+        socket?.disconnect()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [])
 
   // Follow the open session into its room as it changes.
