@@ -67,7 +67,7 @@ const processor = unified()
   .use(rehypeRaw)
   .use(rehypeSanitize, sanitizeSchema)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  .use(rehypeMathjax, { tex: { packages: { '[+]': ['cancel', 'ams'] } } } as any)
+  .use(rehypeMathjax, { tex: { packages: { '[+]': ['cancel', 'ams', 'mathtools'] } } } as any)
   .use(rehypeSlug)
   .use(rehypeStringify)
 
