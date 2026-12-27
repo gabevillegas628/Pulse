@@ -67,7 +67,12 @@ const processor = unified()
   .use(rehypeRaw)
   .use(rehypeSanitize, sanitizeSchema)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  .use(rehypeMathjax, { tex: { packages: { '[+]': ['cancel', 'ams', 'mathtools'] } } } as any)
+  // MathJax 3 has no stretchable ⇌, so \xrightleftharpoons is built from two arrows that do
+  // stretch to fit their labels (mathtools' \xrightharpoonup over \xleftharpoondown).
+  .use(rehypeMathjax, { tex: {
+    packages: { '[+]': ['cancel', 'ams', 'mathtools', 'configmacros'] },
+    macros: { xrightleftharpoons: ['\\mathrel{\\rlap{\\raise 0.22em{\\xrightharpoonup[\\phantom{#1}]{#2}}}{\\xleftharpoondown[#1]{\\phantom{#2}}}}', 2, ''] },
+  } } as any)
   .use(rehypeSlug)
   .use(rehypeStringify)
 
