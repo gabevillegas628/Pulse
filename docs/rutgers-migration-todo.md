@@ -330,7 +330,7 @@ ownership-checked routes in `quizScans.routes.ts`.
 - [ ] Avoid collecting medical or other sensitive documentation in Pulse; point students to
       the dean's office for that.
 
-### Study guides: any format, hosted on the server
+### Study guides: any format, hosted on the server, bigger figures
 
 Today the Study Guides tab (`backend/src/routes/textbook.routes.ts`) fetches Markdown files
 from a GitHub repository set per class (`textbookRepo`, `textbookPath`, `textbookBranch`) and
@@ -343,6 +343,9 @@ renders them. Neither the format nor GitHub is required.
       whatever tool is convenient. Keep the current sanitising for anything rendered as HTML.
 - [ ] Keep what the GitHub version does today: chapter list, in-guide search, images, and
       the per-student view tracking (`TextbookView`).
+- [ ] **Clickable figures:** clicking an image in a study guide opens it large in a modal
+      (with its caption, zoomable, closed with Esc or a click outside), so detailed figures
+      are readable on a phone or laptop. Works for either source, GitHub or the server.
 
 ### Server management tool
 
